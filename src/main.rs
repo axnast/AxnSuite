@@ -1,3 +1,4 @@
+mod annotations;
 mod document;
 mod renderer;
 mod ui;
@@ -8,10 +9,13 @@ use std::time::Duration;
 
 use eframe::egui;
 
+use annotations::{
+    Editor, HighlightStyle, PenStyle, TextStyle, Tool,
+};
 use document::Document;
 use renderer::{PageCache, PageKey, Renderer};
 use ui::sidebar::SidebarTab;
-use ui::toolbar::{Tool, ToolbarState, ZoomAction};
+use ui::toolbar::{ToolbarState, ZoomAction};
 use ui::viewport::{MAX_ZOOM, MIN_ZOOM, ViewState, ZoomMode};
 
 const THUMB_CACHE_BYTES: usize = 5 * 1024 * 1024;
@@ -30,6 +34,10 @@ struct App {
     tool: Tool,
     view: ViewState,
     page_input: String,
+    editor: Editor,
+    pen_style: PenStyle,
+    highlight_style: HighlightStyle,
+    text_style: TextStyle,
 }
 
 impl App {
@@ -51,6 +59,10 @@ impl App {
             tool: Tool::Select,
             view: ViewState::new(),
             page_input: "1".to_string(),
+            editor: Editor::new(),
+            pen_style: PenStyle::default(),
+            highlight_style: HighlightStyle::default(),
+            text_style: TextStyle::default(),
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -71,6 +83,7 @@ impl App {
                 self.inflight.clear();
                 self.renderer.set_document(doc.id, doc.bytes.clone());
                 self.view.reset_for_document();
+                self.editor.reset();
                 self.page_input = "1".to_string();
                 self.doc = Some(doc);
                 self.status = None;
@@ -183,11 +196,32 @@ impl App {
             self.apply_zoom_action(ZoomAction::Reset);
         }
 
+        let typing = ctx.egui_wants_keyboard_input();
+        if !typing {
+            let ctrl_z = ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::Z,
+                ))
+            });
+            if ctrl_z {
+                self.editor.undo();
+            }
+            let ctrl_y = ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::Y,
+                ))
+            });
+            if ctrl_y {
+                self.editor.redo();
+            }
+        }
+
         if self.doc.is_none() {
             return;
         }
 
-        let typing = ctx.egui_wants_keyboard_input();
         let (page_up, page_down, home, end, left, right, up, down, rotate, esc) =
             ctx.input(|i| {
                 (
@@ -288,6 +322,8 @@ impl eframe::App for App {
                     sidebar_open: self.sidebar_open,
                     spread: self.view.spread,
                     tool: self.tool,
+                    can_undo: self.editor.can_undo(),
+                    can_redo: self.editor.can_redo(),
                 },
             );
             ui.add_space(3.0);
@@ -324,8 +360,25 @@ impl eframe::App for App {
             self.toggle_spread();
         }
         if let Some(tool) = toolbar.tool_changed {
+            if self.editor.draft.is_some() && !matches!(tool, Tool::Draw | Tool::Highlight) {
+                self.editor.finish_ink();
+            }
             self.tool = tool;
         }
+        if toolbar.undo_clicked {
+            self.editor.undo();
+        }
+        if toolbar.redo_clicked {
+            self.editor.redo();
+        }
+
+        ui::toolbar::show_tool_popover(
+            &ctx,
+            self.tool,
+            &mut self.pen_style,
+            &mut self.highlight_style,
+            &mut self.text_style,
+        );
 
         if self.sidebar_open {
             if let Some(doc) = self.doc.as_ref() {
@@ -362,6 +415,11 @@ impl eframe::App for App {
                     &self.renderer,
                     &mut self.page_cache,
                     &mut self.inflight,
+                    &mut self.editor,
+                    self.tool,
+                    &self.pen_style,
+                    &self.highlight_style,
+                    &self.text_style,
                 );
                 current_page_update = Some(output.current_page);
             } else {
@@ -382,11 +440,16 @@ impl eframe::App for App {
             }
         }
 
-        let title = self
-            .doc
-            .as_ref()
-            .map(Document::title)
-            .unwrap_or_else(|| "AxnSuite".to_string());
+        let title = match self.doc.as_ref() {
+            Some(doc) => {
+                if self.editor.dirty {
+                    format!("* {}", doc.title())
+                } else {
+                    doc.title()
+                }
+            }
+            None => "AxnSuite".to_string(),
+        };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;

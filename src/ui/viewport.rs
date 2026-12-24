@@ -3,7 +3,11 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2, vec2};
 
-use crate::document::Document;
+use crate::annotations::{
+    Editor, EditingText, HighlightStyle, PenStyle, Point, Shape, TextStyle, Tool,
+    estimated_text_height, estimated_text_width, smooth_path,
+};
+use crate::document::{Document, PageInfo};
 use crate::renderer::{PageCache, PageKey, Renderer};
 
 pub const MIN_ZOOM: f32 = 0.25;
@@ -268,6 +272,11 @@ pub fn show(
     renderer: &Renderer,
     cache: &mut PageCache,
     inflight: &mut HashSet<PageKey>,
+    editor: &mut Editor,
+    tool: Tool,
+    pen_style: &PenStyle,
+    highlight_style: &HighlightStyle,
+    text_style: &TextStyle,
 ) -> ViewOutput {
     let ctx = ui.ctx().clone();
     let now = ctx.input(|i| i.time);
@@ -314,7 +323,7 @@ pub fn show(
 
     let output = area.show_viewport(ui, |ui, viewport| {
         let (content_rect, _) =
-            ui.allocate_exact_size(layout.content_size, egui::Sense::hover());
+            ui.allocate_exact_size(layout.content_size, egui::Sense::click_and_drag());
         let origin = content_rect.min;
         let buffer = layout.max_page_height.max(200.0);
         let expanded = Rect::from_min_max(
@@ -366,6 +375,167 @@ pub fn show(
             }
         }
 
+        for pr in &layout.pages {
+            if !pr.rect.intersects(viewport) {
+                continue;
+            }
+            let screen_rect =
+                Rect::from_min_size(origin + pr.rect.min.to_vec2(), pr.rect.size());
+            paint_page_annotations(
+                &painter,
+                doc,
+                pr.page,
+                screen_rect,
+                zoom,
+                view.rotation,
+                editor,
+            );
+        }
+
+        let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+        let primary_released = ui.input(|i| i.pointer.primary_released());
+        let shift = ui.input(|i| i.modifiers.shift);
+        let editing_id = editor.editing_text.as_ref().map(|e| e.id);
+        let hit = pointer_pos.and_then(|pos| {
+            hit_page_at(&layout, origin, doc, zoom, view.rotation, pos)
+        });
+
+        if primary_released && editor.draft.is_some() {
+            editor.finish_ink();
+        }
+
+        if matches!(tool, Tool::Draw | Tool::Highlight) {
+            if let Some(hit) = &hit {
+                if primary_pressed && editor.draft.is_none() && editing_id.is_none() {
+                    match tool {
+                        Tool::Draw => {
+                            editor.begin_ink(hit.page, hit.point, pen_style, None);
+                        }
+                        Tool::Highlight => {
+                            editor.begin_ink(
+                                hit.page,
+                                hit.point,
+                                pen_style,
+                                Some(highlight_style),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                if primary_down {
+                    if let Some(draft) = &editor.draft {
+                        if draft.annotation.page == hit.page {
+                            let snap = tool == Tool::Highlight && shift;
+                            editor.extend_draft(hit.point, snap);
+                        }
+                    }
+                }
+            }
+        }
+
+        if tool == Tool::Erase && primary_down {
+            if let Some(hit) = &hit {
+                editor.erase_at(hit.page, hit.point, 8.0 / zoom);
+            }
+        }
+
+        if primary_pressed && editing_id.is_none() {
+            if let Some(hit) = &hit {
+                match tool {
+                    Tool::Select => {
+                        if let Some(id) = editor.hit_text(hit.page, hit.point, 4.0 / zoom) {
+                            editor.start_move_text(id, hit.point);
+                        }
+                    }
+                    Tool::Text => {
+                        if let Some(id) = editor.hit_text(hit.page, hit.point, 4.0 / zoom) {
+                            editor.start_move_text(id, hit.point);
+                        } else {
+                            editor.create_text(hit.page, hit.point, text_style);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if primary_down && editor.moving.is_some() {
+            if let Some(hit) = &hit {
+                editor.update_move_text(hit.point);
+            }
+        }
+
+        if primary_released && editor.moving.is_some() {
+            let moved = editor.moving.as_ref().map(|m| m.moved).unwrap_or(false);
+            if !moved && tool == Tool::Text {
+                if let Some(id) = editor.moving.as_ref().map(|m| m.id) {
+                    let before = editor.text_content(id).unwrap_or("").to_string();
+                    editor.moving = None;
+                    editor.editing_text = Some(EditingText {
+                        id,
+                        before_text: before,
+                        focus_requested: false,
+                    });
+                    editor.selected_id = Some(id);
+                }
+            } else {
+                editor.finish_move_text();
+            }
+        }
+
+        if let Some(mut edit) = editor.editing_text.clone() {
+            let mut commit = false;
+            if let Some(index) = editor.annotations.iter().position(|a| a.id == edit.id) {
+                let page = editor.annotations[index].page;
+                if let Some(pr) = layout.pages.iter().find(|p| p.page == page) {
+                    let screen_rect =
+                        Rect::from_min_size(origin + pr.rect.min.to_vec2(), pr.rect.size());
+                    let info = doc.pages[page];
+                    if let Shape::Text {
+                        origin,
+                        text,
+                        color,
+                        font_size,
+                    } = &mut editor.annotations[index].shape
+                    {
+                        let pos =
+                            page_point_to_screen(screen_rect, info, zoom, view.rotation, *origin);
+                        let width =
+                            (estimated_text_width(text, *font_size) * zoom).max(140.0);
+                        let height =
+                            (estimated_text_height(text, *font_size) * zoom).max(40.0);
+                        let rect = Rect::from_min_size(pos, vec2(width, height));
+                        let response = ui.put(
+                            rect,
+                            egui::TextEdit::multiline(text)
+                                .font(egui::FontId::proportional(
+                                    (*font_size * zoom).max(8.0),
+                                ))
+                                .text_color(Color32::from_rgb(color.r, color.g, color.b))
+                                .desired_width(width)
+                                .margin(egui::Margin::same(4)),
+                        );
+                        if !edit.focus_requested {
+                            response.request_focus();
+                            edit.focus_requested = true;
+                        }
+                        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if response.lost_focus() || escape {
+                            commit = true;
+                        }
+                    }
+                }
+            }
+            if let Some(e) = editor.editing_text.as_mut() {
+                e.focus_requested = edit.focus_requested;
+            }
+            if commit {
+                editor.finish_text_edit();
+            }
+        }
+
         let has_missing = layout.pages.iter().any(|pr| {
             pr.rect.intersects(expanded)
                 && !cache.contains(&PageKey::new(doc.id, pr.page, zoom * ppi))
@@ -399,6 +569,218 @@ pub fn show(
         .unwrap_or(doc.page_index);
 
     ViewOutput { current_page }
+}
+
+fn page_point_to_screen(
+    page_screen: Rect,
+    info: PageInfo,
+    zoom: f32,
+    rotation: u8,
+    point: Point,
+) -> Pos2 {
+    let w = info.width * zoom;
+    let h = info.height * zoom;
+    let u = point.x * zoom;
+    let v = (info.height - point.y) * zoom;
+    let (x, y) = match rotation % 4 {
+        0 => (u, v),
+        1 => (h - v, u),
+        2 => (w - u, h - v),
+        _ => (v, w - u),
+    };
+    page_screen.min + vec2(x, y)
+}
+
+fn screen_to_page_point(
+    page_screen: Rect,
+    info: PageInfo,
+    zoom: f32,
+    rotation: u8,
+    pos: Pos2,
+) -> Point {
+    let x = pos.x - page_screen.min.x;
+    let y = pos.y - page_screen.min.y;
+    let w = info.width * zoom;
+    let h = info.height * zoom;
+    let (u, v) = match rotation % 4 {
+        0 => (x, y),
+        1 => (y, h - x),
+        2 => (w - x, h - y),
+        _ => (w - y, x),
+    };
+    Point::new(u / zoom, info.height - v / zoom)
+}
+
+struct PageHit {
+    page: usize,
+    point: Point,
+}
+
+fn hit_page_at(
+    layout: &Layout,
+    origin: Pos2,
+    doc: &Document,
+    zoom: f32,
+    rotation: u8,
+    pos: Pos2,
+) -> Option<PageHit> {
+    for pr in &layout.pages {
+        let screen_rect = Rect::from_min_size(origin + pr.rect.min.to_vec2(), pr.rect.size());
+        if screen_rect.contains(pos) {
+            let point = screen_to_page_point(
+                screen_rect,
+                doc.pages[pr.page],
+                zoom,
+                rotation,
+                pos,
+            );
+            return Some(PageHit {
+                page: pr.page,
+                point,
+            });
+        }
+    }
+    None
+}
+
+fn paint_page_annotations(
+    painter: &egui::Painter,
+    doc: &Document,
+    page: usize,
+    screen_rect: Rect,
+    zoom: f32,
+    rotation: u8,
+    editor: &Editor,
+) {
+    let info = doc.pages[page];
+    let editing_id = editor.editing_text.as_ref().map(|e| e.id);
+    for ann in editor.annotations.iter().filter(|a| a.page == page) {
+        if Some(ann.id) == editing_id {
+            continue;
+        }
+        paint_annotation(
+            painter,
+            &ann.shape,
+            info,
+            screen_rect,
+            zoom,
+            rotation,
+            Some(ann.id) == editor.selected_id,
+        );
+    }
+    if let Some(draft) = &editor.draft {
+        if draft.annotation.page == page {
+            paint_annotation(
+                painter,
+                &draft.annotation.shape,
+                info,
+                screen_rect,
+                zoom,
+                rotation,
+                false,
+            );
+        }
+    }
+}
+
+fn paint_annotation(
+    painter: &egui::Painter,
+    shape: &Shape,
+    info: PageInfo,
+    screen_rect: Rect,
+    zoom: f32,
+    rotation: u8,
+    selected: bool,
+) {
+    match shape {
+        Shape::Ink {
+            paths,
+            color,
+            width,
+            opacity,
+            highlight,
+        } => {
+            let stroke_width = (width * zoom).max(1.0);
+            let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+            let col = Color32::from_rgba_unmultiplied(color.r, color.g, color.b, alpha);
+            for path in paths {
+                let smoothed = smooth_path(path);
+                let pts: Vec<Pos2> = smoothed
+                    .iter()
+                    .map(|p| page_point_to_screen(screen_rect, info, zoom, rotation, *p))
+                    .collect();
+                if pts.len() == 1 {
+                    painter.circle_filled(pts[0], stroke_width * 0.5, col);
+                    continue;
+                }
+                if *highlight {
+                    for seg in pts.windows(2) {
+                        paint_highlight_segment(painter, seg[0], seg[1], stroke_width, col);
+                    }
+                } else {
+                    painter.add(egui::Shape::line(
+                        pts,
+                        egui::Stroke::new(stroke_width, col),
+                    ));
+                }
+            }
+        }
+        Shape::Text {
+            origin,
+            text,
+            color,
+            font_size,
+        } => {
+            let pos = page_point_to_screen(screen_rect, info, zoom, rotation, *origin);
+            let size = (*font_size * zoom).max(6.0);
+            let col = Color32::from_rgb(color.r, color.g, color.b);
+            if selected {
+                let width = estimated_text_width(text, *font_size) * zoom;
+                let height = estimated_text_height(text, *font_size) * zoom;
+                let border_rect = Rect::from_min_size(pos, vec2(width, height));
+                painter.rect_stroke(
+                    border_rect,
+                    2.0,
+                    egui::Stroke::new(1.0, Color32::from_rgb(0, 120, 215)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            painter.text(
+                pos,
+                egui::Align2::LEFT_TOP,
+                text,
+                egui::FontId::proportional(size),
+                col,
+            );
+        }
+    }
+}
+
+fn paint_highlight_segment(
+    painter: &egui::Painter,
+    a: Pos2,
+    b: Pos2,
+    width: f32,
+    color: Color32,
+) {
+    let dir = b - a;
+    let len = dir.length();
+    if len < 0.001 {
+        return;
+    }
+    let dir = dir / len;
+    let normal = vec2(-dir.y, dir.x) * (width * 0.5);
+    let poly = vec![
+        a + normal,
+        b + normal,
+        b - normal,
+        a - normal,
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        poly,
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 fn paint_page(painter: &egui::Painter, texture: &TextureHandle, rect: Rect, rotation: u8) {
@@ -520,5 +902,38 @@ mod tests {
         assert!((z - 1.0).abs() < 0.001);
         let zp = fit_zoom(&doc, 0, false, available, true);
         assert!(zp < z, "fit page should zoom out when height is limited");
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use crate::annotations::Point;
+
+    #[test]
+    fn page_point_roundtrips_under_all_rotations() {
+        let info = PageInfo {
+            width: 612.0,
+            height: 792.0,
+        };
+        let zoom = 1.25;
+        for rotation in 0..4u8 {
+            let display = if rotation % 2 == 1 {
+                vec2(792.0 * zoom, 612.0 * zoom)
+            } else {
+                vec2(612.0 * zoom, 792.0 * zoom)
+            };
+            let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), display);
+            for pt in [
+                Point::new(0.0, 0.0),
+                Point::new(612.0, 792.0),
+                Point::new(123.0, 456.0),
+            ] {
+                let screen = page_point_to_screen(rect, info, zoom, rotation, pt);
+                let back = screen_to_page_point(rect, info, zoom, rotation, screen);
+                assert!((back.x - pt.x).abs() < 0.01, "rot {rotation} x");
+                assert!((back.y - pt.y).abs() < 0.01, "rot {rotation} y");
+            }
+        }
     }
 }

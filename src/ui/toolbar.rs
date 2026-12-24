@@ -1,18 +1,12 @@
 use eframe::egui::{self, RichText};
 
+use crate::annotations::{
+    HIGHLIGHT_COLORS, HighlightStyle, PEN_COLORS, PenStyle, Rgb, TextStyle, Tool,
+};
 use crate::document::Document;
 use crate::ui::viewport::ZoomMode;
 
 const ZOOM_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tool {
-    Select,
-    Draw,
-    Highlight,
-    Text,
-    Erase,
-}
 
 pub enum ZoomAction {
     In,
@@ -34,6 +28,8 @@ pub struct ToolbarResponse {
     pub rotate_clicked: bool,
     pub toggle_spread: bool,
     pub tool_changed: Option<Tool>,
+    pub undo_clicked: bool,
+    pub redo_clicked: bool,
 }
 
 pub struct ToolbarState<'a> {
@@ -44,6 +40,8 @@ pub struct ToolbarState<'a> {
     pub sidebar_open: bool,
     pub spread: bool,
     pub tool: Tool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
@@ -189,10 +187,20 @@ pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
             }
 
             ui.separator();
-            ui.add_enabled(false, egui::Button::new("Undo"))
-                .on_disabled_hover_text("Available with annotations");
-            ui.add_enabled(false, egui::Button::new("Redo"))
-                .on_disabled_hover_text("Available with annotations");
+            if ui
+                .add_enabled(state.can_undo, egui::Button::new("Undo"))
+                .on_hover_text("Undo (Ctrl+Z)")
+                .clicked()
+            {
+                response.undo_clicked = true;
+            }
+            if ui
+                .add_enabled(state.can_redo, egui::Button::new("Redo"))
+                .on_hover_text("Redo (Ctrl+Y)")
+                .clicked()
+            {
+                response.redo_clicked = true;
+            }
             ui.add_enabled(false, egui::Button::new("Save"))
                 .on_disabled_hover_text("Available in Phase 4");
             ui.add_enabled(false, egui::Button::new("Save As"))
@@ -203,4 +211,74 @@ pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
     });
 
     response
+}
+
+#[allow(deprecated)]
+pub fn show_tool_popover(
+    ctx: &egui::Context,
+    tool: Tool,
+    pen: &mut PenStyle,
+    highlight: &mut HighlightStyle,
+    text: &mut TextStyle,
+) {
+    if !matches!(tool, Tool::Draw | Tool::Highlight | Tool::Text) {
+        return;
+    }
+
+    egui::Area::new(egui::Id::new("tool-settings-popover"))
+        .anchor(egui::Align2::LEFT_TOP, [10.0, 46.0])
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| match tool {
+                    Tool::Draw => {
+                        ui.label("Pen");
+                        color_presets(ui, &PEN_COLORS, &mut pen.color);
+                        ui.add(
+                            egui::Slider::new(&mut pen.width, 1.0..=12.0)
+                                .text("width")
+                                .fixed_decimals(1),
+                        );
+                    }
+                    Tool::Highlight => {
+                        ui.label("Highlight");
+                        color_presets(ui, &HIGHLIGHT_COLORS, &mut highlight.color);
+                        ui.add(
+                            egui::Slider::new(&mut highlight.width, 6.0..=32.0)
+                                .text("width")
+                                .fixed_decimals(0),
+                        );
+                        ui.label(RichText::new("Shift snaps straight").weak());
+                    }
+                    Tool::Text => {
+                        ui.label("Text");
+                        color_presets(ui, &PEN_COLORS, &mut text.color);
+                        ui.add(
+                            egui::Slider::new(&mut text.font_size, 8.0..=48.0)
+                                .text("size")
+                                .fixed_decimals(0),
+                        );
+                    }
+                    _ => {}
+                });
+            });
+        });
+}
+
+fn color_presets(ui: &mut egui::Ui, presets: &[(&str, Rgb)], selected: &mut Rgb) {
+    for (name, color) in presets {
+        let fill = egui::Color32::from_rgb(color.r, color.g, color.b);
+        let border = if *selected == *color {
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(0, 120, 215))
+        } else {
+            egui::Stroke::new(1.0, egui::Color32::from_gray(150))
+        };
+        let button = egui::Button::new("")
+            .fill(fill)
+            .stroke(border)
+            .min_size(egui::vec2(20.0, 20.0));
+        if ui.add(button).on_hover_text(*name).clicked() {
+            *selected = *color;
+        }
+    }
 }
