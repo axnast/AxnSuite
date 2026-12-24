@@ -1,5 +1,6 @@
 mod annotations;
 mod document;
+mod pdf_save;
 mod renderer;
 mod ui;
 
@@ -38,6 +39,20 @@ struct App {
     pen_style: PenStyle,
     highlight_style: HighlightStyle,
     text_style: TextStyle,
+    pending_confirm: Option<PendingAction>,
+    force_close: bool,
+}
+
+#[derive(Clone)]
+enum PendingAction {
+    Close,
+    Open(PathBuf),
+}
+
+enum ConfirmChoice {
+    Save,
+    Discard,
+    Cancel,
 }
 
 impl App {
@@ -63,6 +78,8 @@ impl App {
             pen_style: PenStyle::default(),
             highlight_style: HighlightStyle::default(),
             text_style: TextStyle::default(),
+            pending_confirm: None,
+            force_close: false,
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -99,8 +116,68 @@ impl App {
             .add_filter("PDF documents", &["pdf"])
             .pick_file()
         {
+            self.request_open(path);
+        }
+    }
+
+    fn request_open(&mut self, path: PathBuf) {
+        if self.editor.dirty {
+            self.pending_confirm = Some(PendingAction::Open(path));
+        } else {
             self.open(&path);
         }
+    }
+
+    fn save_to(&mut self, path: &Path) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        match pdf_save::save_document_atomic(&doc.bytes, &self.editor, path) {
+            Ok(()) => {
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.path = path.to_path_buf();
+                }
+                self.editor.dirty = false;
+                self.status = None;
+                true
+            }
+            Err(err) => {
+                self.status = Some(err);
+                false
+            }
+        }
+    }
+
+    fn save_current(&mut self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let path = doc.path.clone();
+        self.save_to(&path)
+    }
+
+    fn save_as(&mut self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let default_name = doc
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "annotated.pdf".to_string());
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF documents", &["pdf"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return false;
+        };
+        let path = if path.extension().is_none() {
+            path.with_extension("pdf")
+        } else {
+            path
+        };
+        self.save_to(&path)
     }
 
     fn go_to_page(&mut self, page: usize) {
@@ -196,6 +273,36 @@ impl App {
             self.apply_zoom_action(ZoomAction::Reset);
         }
 
+        let ctrl_shift_s = ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers {
+                    command: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                egui::Key::S,
+            ))
+        });
+        if ctrl_shift_s {
+            if self.editor.editing_text.is_some() {
+                self.editor.finish_text_edit();
+            }
+            self.save_as();
+        } else {
+            let ctrl_s = ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::S,
+                ))
+            });
+            if ctrl_s {
+                if self.editor.editing_text.is_some() {
+                    self.editor.finish_text_edit();
+                }
+                self.save_current();
+            }
+        }
+
         let typing = ctx.egui_wants_keyboard_input();
         if !typing {
             let ctrl_z = ctx.input_mut(|i| {
@@ -283,7 +390,7 @@ impl App {
                 .collect()
         });
         if let Some(path) = dropped.into_iter().next() {
-            self.open(&path);
+            self.request_open(path);
         }
     }
 }
@@ -291,6 +398,11 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested && self.editor.dirty && !self.force_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_confirm = Some(PendingAction::Close);
+        }
         self.handle_drops(&ctx);
         self.handle_shortcuts(&ctx);
 
@@ -370,6 +482,18 @@ impl eframe::App for App {
         }
         if toolbar.redo_clicked {
             self.editor.redo();
+        }
+        if toolbar.save_clicked {
+            if self.editor.editing_text.is_some() {
+                self.editor.finish_text_edit();
+            }
+            self.save_current();
+        }
+        if toolbar.save_as_clicked {
+            if self.editor.editing_text.is_some() {
+                self.editor.finish_text_edit();
+            }
+            self.save_as();
         }
 
         ui::toolbar::show_tool_popover(
@@ -453,6 +577,60 @@ impl eframe::App for App {
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
+        }
+
+        if let Some(action) = self.pending_confirm.clone() {
+            let mut choice: Option<ConfirmChoice> = None;
+            egui::Window::new("Unsaved changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.label("This document has unsaved annotations.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            choice = Some(ConfirmChoice::Save);
+                        }
+                        if ui.button("Discard").clicked() {
+                            choice = Some(ConfirmChoice::Discard);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(ConfirmChoice::Cancel);
+                        }
+                    });
+                });
+
+            match choice {
+                Some(ConfirmChoice::Cancel) => {
+                    self.pending_confirm = None;
+                }
+                Some(ConfirmChoice::Discard) => {
+                    self.pending_confirm = None;
+                    match action {
+                        PendingAction::Close => {
+                            self.force_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        PendingAction::Open(path) => self.open(&path),
+                    }
+                }
+                Some(ConfirmChoice::Save) => {
+                    let saved = self.save_current();
+                    self.pending_confirm = None;
+                    if saved {
+                        match action {
+                            PendingAction::Close => {
+                                self.force_close = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            PendingAction::Open(path) => self.open(&path),
+                        }
+                    }
+                }
+                None => {}
+            }
         }
     }
 }

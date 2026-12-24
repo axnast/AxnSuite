@@ -30,6 +30,8 @@ pub struct ToolbarResponse {
     pub tool_changed: Option<Tool>,
     pub undo_clicked: bool,
     pub redo_clicked: bool,
+    pub save_clicked: bool,
+    pub save_as_clicked: bool,
 }
 
 pub struct ToolbarState<'a> {
@@ -201,10 +203,20 @@ pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
             {
                 response.redo_clicked = true;
             }
-            ui.add_enabled(false, egui::Button::new("Save"))
-                .on_disabled_hover_text("Available in Phase 4");
-            ui.add_enabled(false, egui::Button::new("Save As"))
-                .on_disabled_hover_text("Available in Phase 4");
+            if ui
+                .button("Save")
+                .on_hover_text("Save annotations (Ctrl+S)")
+                .clicked()
+            {
+                response.save_clicked = true;
+            }
+            if ui
+                .button("Save As")
+                .on_hover_text("Save a copy (Ctrl+Shift+S)")
+                .clicked()
+            {
+                response.save_as_clicked = true;
+            }
         } else {
             ui.label(RichText::new("No document open").weak());
         }
