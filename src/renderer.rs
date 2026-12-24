@@ -10,7 +10,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 
-const TEXTURE_BUDGET_BYTES: usize = 24 * 1024 * 1024;
+const TEXTURE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RENDER_SCALE: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,6 +18,7 @@ pub struct PageKey {
     pub doc_id: u64,
     pub page: usize,
     pub scale_centi: u32,
+    pub thumbnail: bool,
 }
 
 impl PageKey {
@@ -26,6 +27,16 @@ impl PageKey {
             doc_id,
             page,
             scale_centi: (scale * 100.0).round().max(1.0) as u32,
+            thumbnail: false,
+        }
+    }
+
+    pub fn thumbnail(doc_id: u64, page: usize, scale: f32) -> Self {
+        Self {
+            doc_id,
+            page,
+            scale_centi: (scale * 100.0).round().max(1.0) as u32,
+            thumbnail: true,
         }
     }
 
@@ -189,10 +200,14 @@ pub struct PageCache {
 
 impl PageCache {
     pub fn new() -> Self {
+        Self::with_budget(TEXTURE_BUDGET_BYTES)
+    }
+
+    pub fn with_budget(budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
             total_bytes: 0,
-            budget_bytes: TEXTURE_BUDGET_BYTES,
+            budget_bytes,
             tick: 0,
         }
     }
@@ -202,6 +217,20 @@ impl PageCache {
         let tick = self.tick;
         let entry = self.entries.get_mut(key)?;
         entry.last_used = tick;
+        Some(&entry.texture)
+    }
+
+    pub fn get_any_page(&mut self, doc_id: u64, page: usize) -> Option<&TextureHandle> {
+        self.tick += 1;
+        let cutoff = self.tick;
+        let found = self
+            .entries
+            .iter()
+            .filter(|(key, _)| key.doc_id == doc_id && key.page == page && !key.thumbnail)
+            .max_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| *key)?;
+        let entry = self.entries.get_mut(&found)?;
+        entry.last_used = cutoff;
         Some(&entry.texture)
     }
 

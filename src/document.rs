@@ -54,10 +54,6 @@ impl Document {
         self.pages.len()
     }
 
-    pub fn current_page(&self) -> PageInfo {
-        self.pages[self.page_index]
-    }
-
     pub fn title(&self) -> String {
         let name = self
             .path

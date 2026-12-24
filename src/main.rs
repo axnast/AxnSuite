@@ -4,23 +4,32 @@ mod ui;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui;
 
 use document::Document;
 use renderer::{PageCache, PageKey, Renderer};
+use ui::sidebar::SidebarTab;
+use ui::toolbar::{Tool, ToolbarState, ZoomAction};
+use ui::viewport::{MAX_ZOOM, MIN_ZOOM, ViewState, ZoomMode};
 
-const MIN_SCALE: f32 = 0.1;
-const MAX_SCALE: f32 = 4.0;
+const THUMB_CACHE_BYTES: usize = 5 * 1024 * 1024;
 
 struct App {
     renderer: Renderer,
     doc: Option<Document>,
-    cache: PageCache,
+    page_cache: PageCache,
+    thumb_cache: PageCache,
     inflight: HashSet<PageKey>,
     next_doc_id: u64,
     status: Option<String>,
     last_title: String,
+    sidebar_open: bool,
+    sidebar_tab: SidebarTab,
+    tool: Tool,
+    view: ViewState,
+    page_input: String,
 }
 
 impl App {
@@ -31,11 +40,17 @@ impl App {
         let mut app = Self {
             renderer: Renderer::new(),
             doc: None,
-            cache: PageCache::new(),
+            page_cache: PageCache::new(),
+            thumb_cache: PageCache::with_budget(THUMB_CACHE_BYTES),
             inflight: HashSet::new(),
             next_doc_id: 1,
             status: None,
             last_title: String::new(),
+            sidebar_open: false,
+            sidebar_tab: SidebarTab::Thumbnails,
+            tool: Tool::Select,
+            view: ViewState::new(),
+            page_input: "1".to_string(),
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -51,9 +66,12 @@ impl App {
 
         match Document::open(path, id) {
             Ok(doc) => {
-                self.cache.clear();
+                self.page_cache.clear();
+                self.thumb_cache.clear();
                 self.inflight.clear();
                 self.renderer.set_document(doc.id, doc.bytes.clone());
+                self.view.reset_for_document();
+                self.page_input = "1".to_string();
                 self.doc = Some(doc);
                 self.status = None;
             }
@@ -76,6 +94,48 @@ impl App {
         if let Some(doc) = self.doc.as_mut() {
             let page = page.min(doc.page_count().saturating_sub(1));
             doc.page_index = page;
+            self.page_input = (page + 1).to_string();
+        }
+        self.view.go_to_page(self.doc.as_ref().map(|d| d.page_index).unwrap_or(0));
+    }
+
+    fn apply_zoom_action(&mut self, action: ZoomAction) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let anchor = if self.view.last_viewport_rect.width() > 0.0 {
+            Some(self.view.last_viewport_rect.center())
+        } else {
+            None
+        };
+
+        match action {
+            ZoomAction::In => {
+                let next = (self.view.zoom * 1.1).clamp(MIN_ZOOM, MAX_ZOOM);
+                self.view.set_zoom_at(doc, next, anchor);
+            }
+            ZoomAction::Out => {
+                let next = (self.view.zoom / 1.1).clamp(MIN_ZOOM, MAX_ZOOM);
+                self.view.set_zoom_at(doc, next, anchor);
+            }
+            ZoomAction::Set(value) => self.view.set_zoom_at(doc, value, anchor),
+            ZoomAction::Reset => self.view.set_zoom_at(doc, 1.0, anchor),
+            ZoomAction::FitWidth => self.view.set_fit_mode(ZoomMode::FitWidth, doc.page_index),
+            ZoomAction::FitPage => self.view.set_fit_mode(ZoomMode::FitPage, doc.page_index),
+        }
+    }
+
+    fn rotate_clockwise(&mut self) {
+        self.view.rotation = (self.view.rotation + 1) % 4;
+        if let Some(doc) = self.doc.as_ref() {
+            self.view.go_to_page(doc.page_index);
+        }
+    }
+
+    fn toggle_spread(&mut self) {
+        self.view.spread = !self.view.spread;
+        if let Some(doc) = self.doc.as_ref() {
+            self.view.go_to_page(doc.page_index);
         }
     }
 
@@ -90,37 +150,94 @@ impl App {
             self.open_dialog();
         }
 
-        let (page_up, page_down, home, end) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::PageUp),
-                i.key_pressed(egui::Key::PageDown),
-                i.key_pressed(egui::Key::Home),
-                i.key_pressed(egui::Key::End),
-            )
+        let ctrl_plus = ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Plus,
+            )) || i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Equals,
+            ))
         });
+        if ctrl_plus {
+            self.apply_zoom_action(ZoomAction::In);
+        }
 
-        if let Some(doc) = &self.doc {
-            let current = doc.page_index;
-            let last = doc.page_count().saturating_sub(1);
-            if page_up && current > 0 {
+        let ctrl_minus = ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Minus,
+            ))
+        });
+        if ctrl_minus {
+            self.apply_zoom_action(ZoomAction::Out);
+        }
+
+        let ctrl_zero = ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Num0,
+            ))
+        });
+        if ctrl_zero {
+            self.apply_zoom_action(ZoomAction::Reset);
+        }
+
+        if self.doc.is_none() {
+            return;
+        }
+
+        let typing = ctx.egui_wants_keyboard_input();
+        let (page_up, page_down, home, end, left, right, up, down, rotate, esc) =
+            ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::PageDown),
+                    i.key_pressed(egui::Key::Home),
+                    i.key_pressed(egui::Key::End),
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::R),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+
+        if page_up || left || up {
+            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+            if current > 0 {
                 self.go_to_page(current - 1);
-            } else if page_down && current < last {
+            }
+        }
+        if page_down || right || down {
+            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+            let last = self
+                .doc
+                .as_ref()
+                .map(|d| d.page_count().saturating_sub(1))
+                .unwrap_or(0);
+            if current < last {
                 self.go_to_page(current + 1);
-            } else if home {
-                self.go_to_page(0);
-            } else if end {
+            }
+        }
+        if home {
+            self.go_to_page(0);
+        }
+        if end {
+            if let Some(doc) = self.doc.as_ref() {
+                let last = doc.page_count().saturating_sub(1);
                 self.go_to_page(last);
             }
         }
-    }
-
-    fn fit_width_key(&self, ctx: &egui::Context) -> Option<PageKey> {
-        let doc = self.doc.as_ref()?;
-        let available_points = (ctx.content_rect().width() - 24.0).max(64.0);
-        let pixels_per_point = ctx.pixels_per_point();
-        let target_scale = (available_points * pixels_per_point) / doc.current_page().width;
-        let quantized = ((target_scale.clamp(MIN_SCALE, MAX_SCALE) * 20.0).round()) / 20.0;
-        Some(PageKey::new(doc.id, doc.page_index, quantized))
+        if !typing {
+            if rotate {
+                self.rotate_clockwise();
+            }
+            if esc {
+                self.tool = Tool::Select;
+            }
+        }
     }
 
     fn handle_drops(&mut self, ctx: &egui::Context) {
@@ -147,44 +264,123 @@ impl eframe::App for App {
         for rendered in self.renderer.poll() {
             self.inflight.remove(&rendered.key);
             if Some(rendered.key.doc_id) == current_doc_id {
-                self.cache.insert(&ctx, rendered);
-            }
-        }
-
-        let desired_key = self.fit_width_key(&ctx);
-        if let Some(key) = desired_key {
-            if !self.cache.contains(&key) && !self.inflight.contains(&key) {
-                self.inflight.insert(key);
-                self.renderer.request(key);
-            }
-        }
-
-        let mut open_clicked = false;
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
-            let response = ui::toolbar::show(ui, self.doc.as_ref(), self.status.as_deref());
-            open_clicked = response.open_clicked;
-            if response.prev_page {
-                let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
-                if current > 0 {
-                    self.go_to_page(current - 1);
+                if rendered.key.thumbnail {
+                    self.thumb_cache.insert(&ctx, rendered);
+                } else {
+                    self.page_cache.insert(&ctx, rendered);
                 }
             }
-            if response.next_page {
-                let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
-                self.go_to_page(current + 1);
-            }
-            ui.add_space(2.0);
-        });
-
-        if open_clicked {
-            self.open_dialog();
         }
 
-        let texture = desired_key.and_then(|key| self.cache.get(&key));
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui::viewport::show(ui, self.doc.as_ref(), texture);
+        if !self.inflight.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+
+        let toolbar = egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(3.0);
+            let response = ui::toolbar::show(
+                ui,
+                ToolbarState {
+                    doc: self.doc.as_ref(),
+                    page_input: &mut self.page_input,
+                    zoom: self.view.zoom,
+                    zoom_mode: self.view.zoom_mode,
+                    sidebar_open: self.sidebar_open,
+                    spread: self.view.spread,
+                    tool: self.tool,
+                },
+            );
+            ui.add_space(3.0);
+            response
         });
+
+        let toolbar = toolbar.inner;
+        if toolbar.open_clicked {
+            self.open_dialog();
+        }
+        if toolbar.toggle_sidebar {
+            self.sidebar_open = !self.sidebar_open;
+        }
+        if toolbar.prev_page {
+            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+            if current > 0 {
+                self.go_to_page(current - 1);
+            }
+        }
+        if toolbar.next_page {
+            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+            self.go_to_page(current + 1);
+        }
+        if let Some(page) = toolbar.page_commit {
+            self.go_to_page(page.saturating_sub(1));
+        }
+        if let Some(action) = toolbar.zoom_action {
+            self.apply_zoom_action(action);
+        }
+        if toolbar.rotate_clicked {
+            self.rotate_clockwise();
+        }
+        if toolbar.toggle_spread {
+            self.toggle_spread();
+        }
+        if let Some(tool) = toolbar.tool_changed {
+            self.tool = tool;
+        }
+
+        if self.sidebar_open {
+            if let Some(doc) = self.doc.as_ref() {
+                let sidebar_resp = egui::Panel::left("sidebar")
+                    .default_size(220.0)
+                    .resizable(false)
+                    .show(ui, |ui| {
+                        ui::sidebar::show(
+                            ui,
+                            doc,
+                            &mut self.sidebar_tab,
+                            &mut self.thumb_cache,
+                            &mut self.inflight,
+                            &self.renderer,
+                            doc.page_index,
+                        )
+                    })
+                    .inner;
+                if let Some(page) = sidebar_resp.page_clicked {
+                    self.go_to_page(page);
+                }
+            }
+        }
+
+        let mut current_page_update = None;
+        let central = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(242, 243, 245)));
+        central.show(ui, |ui| {
+            if let Some(doc) = self.doc.as_ref() {
+                let output = ui::viewport::show(
+                    ui,
+                    doc,
+                    &mut self.view,
+                    &self.renderer,
+                    &mut self.page_cache,
+                    &mut self.inflight,
+                );
+                current_page_update = Some(output.current_page);
+            } else {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        "Open a PDF with Ctrl+O, drag one here, or pass a path on the command line.",
+                    );
+                });
+            }
+        });
+
+        if let Some(page) = current_page_update {
+            if let Some(doc) = self.doc.as_mut() {
+                if doc.page_index != page {
+                    doc.page_index = page;
+                    self.page_input = (page + 1).to_string();
+                }
+            }
+        }
 
         let title = self
             .doc
@@ -210,9 +406,10 @@ fn configure_fonts(ctx: &egui::Context) {
     let mut loaded = Vec::new();
     for (name, path) in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            definitions
-                .font_data
-                .insert(name.to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            definitions.font_data.insert(
+                name.to_string(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             loaded.push(name.to_string());
         }
     }
