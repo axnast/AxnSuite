@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="AxnPDF logo">
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="#08090c" stroke="#222630" stroke-width="6"/>
+  <path d="M 256 256 C 224 150 104 120 104 256 C 104 392 224 362 256 256 C 288 150 408 120 408 256 C 408 392 288 362 256 256 Z"
+        fill="none" stroke="#ffffff" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

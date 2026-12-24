@@ -32,10 +32,23 @@ winresource = { version = "0.1", default-features = false }
 
 [package.metadata.android]
 package = "com.axnsuite.axnpdf"
-label = "AxnPDF"
-build_targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
+build_targets = ["aarch64-linux-android"]
+resources = "android-res"
+apk_name = "AxnPDF"
+
+[package.metadata.android.sdk]
 min_sdk_version = 24
 target_sdk_version = 29
+
+[package.metadata.android.application]
+label = "AxnPDF"
+icon = "@mipmap/ic_launcher"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
 
 [profile.release]
 opt-level = "z"
