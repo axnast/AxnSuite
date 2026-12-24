@@ -43,6 +43,14 @@ struct App {
     force_close: bool,
     dark_mode: bool,
     save_error: Option<String>,
+    save_as_dialog: Option<SaveAsState>,
+}
+
+#[derive(Clone)]
+struct SaveAsState {
+    directory: PathBuf,
+    file_name: String,
+    focus_requested: bool,
 }
 
 #[derive(Clone)]
@@ -87,6 +95,7 @@ impl App {
             force_close: false,
             dark_mode: false,
             save_error: None,
+            save_as_dialog: None,
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -171,30 +180,25 @@ impl App {
         self.save_to(ctx, &path)
     }
 
-    fn save_as(&mut self, ctx: &egui::Context) -> bool {
+    fn open_save_as_dialog(&mut self) {
         let Some(doc) = self.doc.as_ref() else {
-            return false;
+            return;
         };
-        let default_name = doc
+        let directory = doc
+            .path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let file_name = doc
             .path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "annotated.pdf".to_string());
-        let mut dialog = rfd::FileDialog::new()
-            .add_filter("PDF documents", &["pdf"])
-            .set_file_name(default_name);
-        if let Some(parent) = doc.path.parent() {
-            dialog = dialog.set_directory(parent);
-        }
-        let Some(path) = dialog.save_file() else {
-            return false;
-        };
-        let path = if path.extension().is_none() {
-            path.with_extension("pdf")
-        } else {
-            path
-        };
-        self.save_to(ctx, &path)
+        self.save_as_dialog = Some(SaveAsState {
+            directory,
+            file_name,
+            focus_requested: false,
+        });
     }
 
     fn go_to_page(&mut self, page: usize) {
@@ -304,7 +308,7 @@ impl App {
             if self.editor.editing_text.is_some() {
                 self.editor.finish_text_edit();
             }
-            self.save_as(&ctx);
+            self.open_save_as_dialog();
         } else {
             let ctrl_s = ctx.input_mut(|i| {
                 i.consume_shortcut(&egui::KeyboardShortcut::new(
@@ -511,7 +515,7 @@ impl eframe::App for App {
             if self.editor.editing_text.is_some() {
                 self.editor.finish_text_edit();
             }
-            self.save_as(&ctx);
+            self.open_save_as_dialog();
         }
         if toolbar.toggle_dark {
             self.dark_mode = !self.dark_mode;
@@ -672,6 +676,82 @@ impl eframe::App for App {
                     }
                 }
                 None => {}
+            }
+        }
+
+        if let Some(mut state) = self.save_as_dialog.clone() {
+            let mut do_save = false;
+            let mut cancel = false;
+            egui::Window::new("Save As")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Folder:");
+                        ui.label(
+                            egui::RichText::new(state.directory.display().to_string())
+                                .weak(),
+                        );
+                        if ui.button("Choose Folder…").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_directory(&state.directory)
+                                .pick_folder()
+                            {
+                                state.directory = dir;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let mut enter_pressed = false;
+                    ui.horizontal(|ui| {
+                        ui.label("File name:");
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut state.file_name)
+                                .desired_width(340.0),
+                        );
+                        if !state.focus_requested {
+                            response.request_focus();
+                            state.focus_requested = true;
+                        }
+                        if response.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            enter_pressed = true;
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let can_save = !state.file_name.trim().is_empty();
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save"))
+                            .clicked()
+                            || (enter_pressed && can_save)
+                        {
+                            do_save = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+
+            if do_save {
+                let raw = state.file_name.trim().to_string();
+                let mut path = PathBuf::from(&raw);
+                if !path.is_absolute() {
+                    path = state.directory.join(path);
+                }
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                self.save_as_dialog = None;
+                self.save_to(&ctx, &path);
+            } else if cancel {
+                self.save_as_dialog = None;
+            } else {
+                self.save_as_dialog = Some(state);
             }
         }
 
