@@ -60,6 +60,6 @@ impl Document {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled.pdf".to_string());
-        format!("{name} - AxnSuite")
+        format!("{name} - AxnPDF")
     }
 }

@@ -1,5 +1,5 @@
 [package]
-name = "axnsuite"
+name = "axnpdf"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
@@ -10,6 +10,9 @@ hayro = { version = "0.10", default-features = false, features = ["embed-fonts"]
 eframe = { version = "0.38", default-features = false, features = ["glow"] }
 rfd = { version = "0.18", default-features = false }
 lopdf = { version = "0.48", default-features = false }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 

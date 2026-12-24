@@ -44,6 +44,7 @@ struct App {
     dark_mode: bool,
     save_error: Option<String>,
     save_as_dialog: Option<SaveAsState>,
+    logo: Option<egui::TextureHandle>,
 }
 
 #[derive(Clone)]
@@ -72,6 +73,7 @@ impl App {
             egui::SystemTheme::Light,
         ));
         configure_fonts(&cc.egui_ctx);
+        let logo = load_logo_texture(&cc.egui_ctx);
 
         let mut app = Self {
             renderer: Renderer::new(),
@@ -96,6 +98,7 @@ impl App {
             dark_mode: false,
             save_error: None,
             save_as_dialog: None,
+            logo,
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -458,6 +461,7 @@ impl eframe::App for App {
                     can_undo: self.editor.can_undo(),
                     can_redo: self.editor.can_redo(),
                     dark_mode: self.dark_mode,
+                    logo: self.logo.as_ref(),
                 },
             );
             ui.add_space(3.0);
@@ -618,7 +622,7 @@ impl eframe::App for App {
                     doc.title()
                 }
             }
-            None => "AxnSuite".to_string(),
+            None => "AxnPDF".to_string(),
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -775,6 +779,21 @@ impl eframe::App for App {
     }
 }
 
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn load_icon_data() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON_PNG).ok()
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = load_icon_data()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    Some(ctx.load_texture("axnpdf-logo", image, egui::TextureOptions::LINEAR))
+}
+
 fn configure_fonts(ctx: &egui::Context) {
     let mut definitions = egui::FontDefinitions::default();
 
@@ -804,16 +823,20 @@ fn configure_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1200.0, 900.0])
+        .with_min_inner_size([640.0, 480.0]);
+    if let Some(icon) = load_icon_data() {
+        viewport = viewport.with_icon(icon);
+    }
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 900.0])
-            .with_min_inner_size([640.0, 480.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "AxnSuite",
+        "AxnPDF",
         native_options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

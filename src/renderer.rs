@@ -353,7 +353,7 @@ mod tests {
 
     fn temp_pdf(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "axnsuite-{name}-{}.pdf",
+            "axnpdf-{name}-{}.pdf",
             std::process::id()
         ));
         fixture_pdf(&path);

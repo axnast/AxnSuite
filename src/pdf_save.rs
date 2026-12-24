@@ -135,7 +135,7 @@ fn temp_path_for(target: &Path) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    parent.join(format!(".{name}.axnsuite-{}-{nanos}.tmp", std::process::id()))
+    parent.join(format!(".{name}.axnpdf-{}-{nanos}.tmp", std::process::id()))
 }
 
 fn page_mapping(pdf: &PdfDoc, page_id: ObjectId) -> PageMapping {
@@ -766,7 +766,7 @@ mod tests {
         let original = fixture_bytes();
         let editor = sample_editor();
         let target = std::env::temp_dir().join(format!(
-            "axnsuite-save-{}-{}.pdf",
+            "axnpdf-save-{}-{}.pdf",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

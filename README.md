@@ -1,6 +1,6 @@
-# AxnSuite
+# AxnPDF
 
-A fast, lightweight native Windows PDF viewer written in Rust, with Edge-style reading controls and annotation tools.
+The PDF reader in the AxnSuite family — a fast, lightweight native Windows viewer written in Rust, with Edge-style reading controls and annotation tools.
 
 ## Build
 
@@ -8,7 +8,7 @@ A fast, lightweight native Windows PDF viewer written in Rust, with Edge-style r
 cargo build --release
 ```
 
-The stripped release binary is written to `target/release/axnsuite.exe`.
+The stripped release binary is written to `target/release/axnpdf.exe`.
 
 ## Features
 

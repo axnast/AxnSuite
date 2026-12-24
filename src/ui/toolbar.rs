@@ -46,6 +46,7 @@ pub struct ToolbarState<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub dark_mode: bool,
+    pub logo: Option<&'a egui::TextureHandle>,
 }
 
 pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
@@ -53,6 +54,11 @@ pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
     ui.spacing_mut().item_spacing.x = 5.0;
 
     ui.horizontal(|ui| {
+        if let Some(logo) = state.logo {
+            ui.image((logo.id(), egui::vec2(20.0, 20.0)))
+                .on_hover_text("AxnPDF");
+            ui.add_space(2.0);
+        }
         if ui.button("Open").on_hover_text("Open PDF (Ctrl+O)").clicked() {
             response.open_clicked = true;
         }
