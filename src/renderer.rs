@@ -10,7 +10,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 
-const TEXTURE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const TEXTURE_BUDGET_BYTES: usize = 40 * 1024 * 1024;
 const MAX_RENDER_SCALE: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

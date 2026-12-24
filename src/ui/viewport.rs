@@ -17,6 +17,7 @@ const PAGE_MARGIN: f32 = 16.0;
 const PAGE_GAP: f32 = 12.0;
 const SCROLLBAR_RESERVE: f32 = 16.0;
 const CRISP_DEBOUNCE_SECS: f64 = 0.14;
+const MAX_TEXTURE_SCALE: f32 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ZoomMode {
@@ -313,6 +314,7 @@ pub fn show(
     }
 
     let ppi = ctx.pixels_per_point();
+    let texture_scale = (zoom * ppi).min(MAX_TEXTURE_SCALE);
     let crisp_due = (now - view.zoom_changed_at) >= CRISP_DEBOUNCE_SECS;
 
     let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
@@ -342,7 +344,7 @@ pub fn show(
                 origin + pr.rect.min.to_vec2(),
                 pr.rect.size(),
             );
-            let target_key = PageKey::new(doc.id, pr.page, zoom * ppi, dark);
+            let target_key = PageKey::new(doc.id, pr.page, texture_scale, dark);
 
             if let Some(texture) = cache.get(&target_key) {
                 paint_page(&painter, texture, screen_rect, view.rotation);
@@ -547,7 +549,7 @@ pub fn show(
 
         let has_missing = layout.pages.iter().any(|pr| {
             pr.rect.intersects(expanded)
-                && !cache.contains(&PageKey::new(doc.id, pr.page, zoom * ppi, dark))
+                && !cache.contains(&PageKey::new(doc.id, pr.page, texture_scale, dark))
         });
         if has_missing {
             ui.ctx().request_repaint_after(Duration::from_millis(40));

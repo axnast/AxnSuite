@@ -366,33 +366,33 @@ impl App {
                 )
             });
 
-        if page_up || left || up {
-            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
-            if current > 0 {
-                self.go_to_page(current - 1);
-            }
-        }
-        if page_down || right || down {
-            let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
-            let last = self
-                .doc
-                .as_ref()
-                .map(|d| d.page_count().saturating_sub(1))
-                .unwrap_or(0);
-            if current < last {
-                self.go_to_page(current + 1);
-            }
-        }
-        if home {
-            self.go_to_page(0);
-        }
-        if end {
-            if let Some(doc) = self.doc.as_ref() {
-                let last = doc.page_count().saturating_sub(1);
-                self.go_to_page(last);
-            }
-        }
         if !typing {
+            if page_up || left || up {
+                let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+                if current > 0 {
+                    self.go_to_page(current - 1);
+                }
+            }
+            if page_down || right || down {
+                let current = self.doc.as_ref().map(|d| d.page_index).unwrap_or(0);
+                let last = self
+                    .doc
+                    .as_ref()
+                    .map(|d| d.page_count().saturating_sub(1))
+                    .unwrap_or(0);
+                if current < last {
+                    self.go_to_page(current + 1);
+                }
+            }
+            if home {
+                self.go_to_page(0);
+            }
+            if end {
+                if let Some(doc) = self.doc.as_ref() {
+                    let last = doc.page_count().saturating_sub(1);
+                    self.go_to_page(last);
+                }
+            }
             if rotate {
                 self.rotate_clockwise();
             }
