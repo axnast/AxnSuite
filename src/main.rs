@@ -42,6 +42,7 @@ struct App {
     pending_confirm: Option<PendingAction>,
     force_close: bool,
     dark_mode: bool,
+    save_error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -59,6 +60,9 @@ enum ConfirmChoice {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
+        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(
+            egui::SystemTheme::Light,
+        ));
         configure_fonts(&cc.egui_ctx);
 
         let mut app = Self {
@@ -82,6 +86,7 @@ impl App {
             pending_confirm: None,
             force_close: false,
             dark_mode: false,
+            save_error: None,
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -130,7 +135,7 @@ impl App {
         }
     }
 
-    fn save_to(&mut self, path: &Path) -> bool {
+    fn save_to(&mut self, ctx: &egui::Context, path: &Path) -> bool {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
@@ -141,25 +146,32 @@ impl App {
                 }
                 self.editor.dirty = false;
                 self.status = None;
-                self.last_title.clear();
+                self.save_error = None;
+                if let Some(doc) = self.doc.as_ref() {
+                    let title = doc.title();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                    self.last_title = title;
+                }
+                ctx.request_repaint();
                 true
             }
             Err(err) => {
+                self.save_error = Some(err.clone());
                 self.status = Some(err);
                 false
             }
         }
     }
 
-    fn save_current(&mut self) -> bool {
+    fn save_current(&mut self, ctx: &egui::Context) -> bool {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
         let path = doc.path.clone();
-        self.save_to(&path)
+        self.save_to(ctx, &path)
     }
 
-    fn save_as(&mut self) -> bool {
+    fn save_as(&mut self, ctx: &egui::Context) -> bool {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
@@ -182,7 +194,7 @@ impl App {
         } else {
             path
         };
-        self.save_to(&path)
+        self.save_to(ctx, &path)
     }
 
     fn go_to_page(&mut self, page: usize) {
@@ -292,7 +304,7 @@ impl App {
             if self.editor.editing_text.is_some() {
                 self.editor.finish_text_edit();
             }
-            self.save_as();
+            self.save_as(&ctx);
         } else {
             let ctrl_s = ctx.input_mut(|i| {
                 i.consume_shortcut(&egui::KeyboardShortcut::new(
@@ -304,7 +316,7 @@ impl App {
                 if self.editor.editing_text.is_some() {
                     self.editor.finish_text_edit();
                 }
-                self.save_current();
+                self.save_current(&ctx);
             }
         }
 
@@ -493,13 +505,13 @@ impl eframe::App for App {
             if self.editor.editing_text.is_some() {
                 self.editor.finish_text_edit();
             }
-            self.save_current();
+            self.save_current(&ctx);
         }
         if toolbar.save_as_clicked {
             if self.editor.editing_text.is_some() {
                 self.editor.finish_text_edit();
             }
-            self.save_as();
+            self.save_as(&ctx);
         }
         if toolbar.toggle_dark {
             self.dark_mode = !self.dark_mode;
@@ -508,6 +520,11 @@ impl eframe::App for App {
             } else {
                 egui::Visuals::light()
             });
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if self.dark_mode {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            }));
             self.page_cache.clear();
             self.thumb_cache.clear();
             self.inflight.clear();
@@ -642,7 +659,7 @@ impl eframe::App for App {
                     }
                 }
                 Some(ConfirmChoice::Save) => {
-                    let saved = self.save_current();
+                    let saved = self.save_current(&ctx);
                     self.pending_confirm = None;
                     if saved {
                         match action {
@@ -655,6 +672,24 @@ impl eframe::App for App {
                     }
                 }
                 None => {}
+            }
+        }
+
+        if let Some(error) = self.save_error.clone() {
+            let mut dismiss = false;
+            egui::Window::new("Save failed")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.label(&error);
+                    ui.add_space(8.0);
+                    if ui.button("OK").clicked() {
+                        dismiss = true;
+                    }
+                });
+            if dismiss {
+                self.save_error = None;
             }
         }
     }
