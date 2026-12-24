@@ -64,6 +64,24 @@ cargo build --release
 
 The stripped release binary is written to `target/release/axnpdf.exe`.
 
+### Android build
+
+The app shares its UI and annotation code through a library target and has an Android entry point using `winit`'s native activity with the wgpu backend.
+
+Prerequisites on the build machine:
+
+- Android SDK and NDK installed, with `ANDROID_HOME` / `ANDROID_NDK_HOME` set.
+- `rustup target add aarch64-linux-android` (add the other targets from `Cargo.toml` as needed).
+- `cargo install cargo-apk`
+
+Then from the repository root:
+
+```powershell
+cargo apk build --release
+```
+
+The Android port currently opens files through an in-app file browser for folders the app can access (including its app-specific external files folder) because native Windows dialogs are desktop-only. On first launch, place PDFs in the app's external files folder or grant storage access so Downloads/Documents are readable.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
