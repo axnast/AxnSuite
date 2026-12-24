@@ -277,6 +277,7 @@ pub fn show(
     pen_style: &PenStyle,
     highlight_style: &HighlightStyle,
     text_style: &TextStyle,
+    dark: bool,
 ) -> ViewOutput {
     let ctx = ui.ctx().clone();
     let now = ctx.input(|i| i.time);
@@ -341,7 +342,7 @@ pub fn show(
                 origin + pr.rect.min.to_vec2(),
                 pr.rect.size(),
             );
-            let target_key = PageKey::new(doc.id, pr.page, zoom * ppi);
+            let target_key = PageKey::new(doc.id, pr.page, zoom * ppi, dark);
 
             if let Some(texture) = cache.get(&target_key) {
                 paint_page(&painter, texture, screen_rect, view.rotation);
@@ -389,6 +390,7 @@ pub fn show(
                 zoom,
                 view.rotation,
                 editor,
+                dark,
             );
         }
 
@@ -520,7 +522,7 @@ pub fn show(
                                 .font(egui::FontId::proportional(
                                     (*font_size * zoom).max(8.0),
                                 ))
-                                .text_color(Color32::from_rgb(color.r, color.g, color.b))
+                                .text_color(annotation_display_color(*color, dark))
                                 .desired_width(width)
                                 .margin(egui::Margin::same(4)),
                         );
@@ -545,7 +547,7 @@ pub fn show(
 
         let has_missing = layout.pages.iter().any(|pr| {
             pr.rect.intersects(expanded)
-                && !cache.contains(&PageKey::new(doc.id, pr.page, zoom * ppi))
+                && !cache.contains(&PageKey::new(doc.id, pr.page, zoom * ppi, dark))
         });
         if has_missing {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
@@ -658,6 +660,7 @@ fn paint_page_annotations(
     zoom: f32,
     rotation: u8,
     editor: &Editor,
+    dark: bool,
 ) {
     let info = doc.pages[page];
     let editing_id = editor.editing_text.as_ref().map(|e| e.id);
@@ -673,6 +676,7 @@ fn paint_page_annotations(
             zoom,
             rotation,
             Some(ann.id) == editor.selected_id,
+            dark,
         );
     }
     if let Some(draft) = &editor.draft {
@@ -685,8 +689,17 @@ fn paint_page_annotations(
                 zoom,
                 rotation,
                 false,
+                dark,
             );
         }
+    }
+}
+
+fn annotation_display_color(color: crate::annotations::Rgb, dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(255 - color.r, 255 - color.g, 255 - color.b)
+    } else {
+        Color32::from_rgb(color.r, color.g, color.b)
     }
 }
 
@@ -698,6 +711,7 @@ fn paint_annotation(
     zoom: f32,
     rotation: u8,
     selected: bool,
+    dark: bool,
 ) {
     match shape {
         Shape::Ink {
@@ -709,7 +723,12 @@ fn paint_annotation(
         } => {
             let stroke_width = (width * zoom).max(1.0);
             let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-            let col = Color32::from_rgba_unmultiplied(color.r, color.g, color.b, alpha);
+            let base = if *highlight {
+                Color32::from_rgb(color.r, color.g, color.b)
+            } else {
+                annotation_display_color(*color, dark)
+            };
+            let col = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha);
             for path in paths {
                 let smoothed = smooth_path(path);
                 let pts: Vec<Pos2> = smoothed
@@ -740,7 +759,7 @@ fn paint_annotation(
         } => {
             let pos = page_point_to_screen(screen_rect, info, zoom, rotation, *origin);
             let size = (*font_size * zoom).max(6.0);
-            let col = Color32::from_rgb(color.r, color.g, color.b);
+            let col = annotation_display_color(*color, dark);
             if selected {
                 let width = estimated_text_width(text, *font_size) * zoom;
                 let height = estimated_text_height(text, *font_size) * zoom;

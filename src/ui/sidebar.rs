@@ -27,6 +27,7 @@ pub fn show(
     inflight: &mut HashSet<PageKey>,
     renderer: &Renderer,
     current_page: usize,
+    dark: bool,
 ) -> SidebarResponse {
     let mut response = SidebarResponse {
         page_clicked: None,
@@ -106,7 +107,7 @@ pub fn show(
                         );
 
                         let scale = (THUMB_WIDTH * ppi / info.width).clamp(0.05, 1.0);
-                        let key = PageKey::thumbnail(doc.id, page, scale);
+                        let key = PageKey::thumbnail(doc.id, page, scale, dark);
 
                         let texture = thumb_cache.get(&key).is_some().then(|| {
                             thumb_cache
@@ -127,13 +128,23 @@ pub fn show(
                                 Color32::WHITE,
                             );
                         } else {
-                            painter.rect_filled(thumb_rect, 0.0, Color32::from_gray(246));
+                            let placeholder = if dark {
+                                Color32::from_rgb(36, 36, 40)
+                            } else {
+                                Color32::from_gray(246)
+                            };
+                            let text_color = if dark {
+                                Color32::from_gray(150)
+                            } else {
+                                Color32::from_gray(140)
+                            };
+                            painter.rect_filled(thumb_rect, 0.0, placeholder);
                             painter.text(
                                 thumb_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 format!("{}", page + 1),
                                 egui::FontId::proportional(13.0),
-                                Color32::from_gray(140),
+                                text_color,
                             );
                             if !inflight.contains(&key) {
                                 inflight.insert(key);

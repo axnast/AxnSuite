@@ -41,6 +41,7 @@ struct App {
     text_style: TextStyle,
     pending_confirm: Option<PendingAction>,
     force_close: bool,
+    dark_mode: bool,
 }
 
 #[derive(Clone)]
@@ -80,6 +81,7 @@ impl App {
             text_style: TextStyle::default(),
             pending_confirm: None,
             force_close: false,
+            dark_mode: false,
         };
 
         if let Some(arg) = std::env::args().nth(1) {
@@ -139,6 +141,7 @@ impl App {
                 }
                 self.editor.dirty = false;
                 self.status = None;
+                self.last_title.clear();
                 true
             }
             Err(err) => {
@@ -165,11 +168,13 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "annotated.pdf".to_string());
-        let Some(path) = rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .add_filter("PDF documents", &["pdf"])
-            .set_file_name(default_name)
-            .save_file()
-        else {
+            .set_file_name(default_name);
+        if let Some(parent) = doc.path.parent() {
+            dialog = dialog.set_directory(parent);
+        }
+        let Some(path) = dialog.save_file() else {
             return false;
         };
         let path = if path.extension().is_none() {
@@ -409,7 +414,7 @@ impl eframe::App for App {
         let current_doc_id = self.doc.as_ref().map(|doc| doc.id);
         for rendered in self.renderer.poll() {
             self.inflight.remove(&rendered.key);
-            if Some(rendered.key.doc_id) == current_doc_id {
+            if Some(rendered.key.doc_id) == current_doc_id && rendered.key.dark == self.dark_mode {
                 if rendered.key.thumbnail {
                     self.thumb_cache.insert(&ctx, rendered);
                 } else {
@@ -436,6 +441,7 @@ impl eframe::App for App {
                     tool: self.tool,
                     can_undo: self.editor.can_undo(),
                     can_redo: self.editor.can_redo(),
+                    dark_mode: self.dark_mode,
                 },
             );
             ui.add_space(3.0);
@@ -495,6 +501,18 @@ impl eframe::App for App {
             }
             self.save_as();
         }
+        if toolbar.toggle_dark {
+            self.dark_mode = !self.dark_mode;
+            ctx.set_visuals(if self.dark_mode {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            self.page_cache.clear();
+            self.thumb_cache.clear();
+            self.inflight.clear();
+            ctx.request_repaint();
+        }
 
         ui::toolbar::show_tool_popover(
             &ctx,
@@ -518,6 +536,7 @@ impl eframe::App for App {
                             &mut self.inflight,
                             &self.renderer,
                             doc.page_index,
+                            self.dark_mode,
                         )
                     })
                     .inner;
@@ -528,8 +547,13 @@ impl eframe::App for App {
         }
 
         let mut current_page_update = None;
-        let central = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(242, 243, 245)));
+        let canvas_fill = if self.dark_mode {
+            egui::Color32::from_rgb(18, 18, 20)
+        } else {
+            egui::Color32::from_rgb(242, 243, 245)
+        };
+        let central =
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(canvas_fill));
         central.show(ui, |ui| {
             if let Some(doc) = self.doc.as_ref() {
                 let output = ui::viewport::show(
@@ -544,6 +568,7 @@ impl eframe::App for App {
                     &self.pen_style,
                     &self.highlight_style,
                     &self.text_style,
+                    self.dark_mode,
                 );
                 current_page_update = Some(output.current_page);
             } else {

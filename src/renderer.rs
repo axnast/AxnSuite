@@ -19,24 +19,27 @@ pub struct PageKey {
     pub page: usize,
     pub scale_centi: u32,
     pub thumbnail: bool,
+    pub dark: bool,
 }
 
 impl PageKey {
-    pub fn new(doc_id: u64, page: usize, scale: f32) -> Self {
+    pub fn new(doc_id: u64, page: usize, scale: f32, dark: bool) -> Self {
         Self {
             doc_id,
             page,
             scale_centi: (scale * 100.0).round().max(1.0) as u32,
             thumbnail: false,
+            dark,
         }
     }
 
-    pub fn thumbnail(doc_id: u64, page: usize, scale: f32) -> Self {
+    pub fn thumbnail(doc_id: u64, page: usize, scale: f32, dark: bool) -> Self {
         Self {
             doc_id,
             page,
             scale_centi: (scale * 100.0).round().max(1.0) as u32,
             thumbnail: true,
+            dark,
         }
     }
 
@@ -167,7 +170,10 @@ fn document_worker_loop(
                 );
                 let width = pixmap.width() as u32;
                 let height = pixmap.height() as u32;
-                let pixels = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
+                let mut pixels = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
+                if key.dark {
+                    apply_dark_transform(&mut pixels);
+                }
 
                 if result_tx
                     .send(RenderedPage {
@@ -181,6 +187,15 @@ fn document_worker_loop(
                     break;
                 }
             }
+        }
+    }
+}
+
+fn apply_dark_transform(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        for channel in &mut pixel[..3] {
+            let inverted = 255 - *channel;
+            *channel = ((inverted as f32) * 0.92 + 8.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -362,7 +377,7 @@ mod tests {
         let mut renderer = Renderer::new();
         renderer.set_document(doc.id, doc.bytes.clone());
 
-        let key = PageKey::new(doc.id, 1, 0.5);
+        let key = PageKey::new(doc.id, 1, 0.5, false);
         renderer.request(key);
 
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -388,5 +403,17 @@ mod tests {
             .any(|px| px[0] < 250 || px[1] < 250 || px[2] < 250);
         assert!(has_ink, "rendered page should contain drawn shapes");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn dark_transform_inverts_rgb_and_preserves_alpha() {
+        let mut pixels = vec![255, 255, 255, 255, 0, 0, 0, 200];
+        apply_dark_transform(&mut pixels);
+        assert_eq!(pixels[0], 8);
+        assert_eq!(pixels[1], 8);
+        assert_eq!(pixels[2], 8);
+        assert_eq!(pixels[3], 255);
+        assert_eq!(pixels[4], 243);
+        assert_eq!(pixels[7], 200);
     }
 }

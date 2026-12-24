@@ -32,6 +32,7 @@ pub struct ToolbarResponse {
     pub redo_clicked: bool,
     pub save_clicked: bool,
     pub save_as_clicked: bool,
+    pub toggle_dark: bool,
 }
 
 pub struct ToolbarState<'a> {
@@ -44,6 +45,7 @@ pub struct ToolbarState<'a> {
     pub tool: Tool,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub dark_mode: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
@@ -60,6 +62,13 @@ pub fn show(ui: &mut egui::Ui, state: ToolbarState<'_>) -> ToolbarResponse {
             .clicked()
         {
             response.toggle_sidebar = true;
+        }
+        if ui
+            .button(if state.dark_mode { "Light" } else { "Dark" })
+            .on_hover_text("Toggle dark mode for the app and PDF pages")
+            .clicked()
+        {
+            response.toggle_dark = true;
         }
 
         ui.separator();
