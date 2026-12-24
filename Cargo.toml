@@ -1,0 +1,21 @@
+[package]
+name = "axnsuite"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+hayro = { version = "0.10", default-features = false, features = ["embed-fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
+rfd = { version = "0.18", default-features = false }
+
+[dev-dependencies]
+lopdf = { version = "0.48", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
