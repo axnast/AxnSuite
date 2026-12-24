@@ -398,9 +398,16 @@ pub fn show(
         let primary_released = ui.input(|i| i.pointer.primary_released());
         let shift = ui.input(|i| i.modifiers.shift);
         let editing_id = editor.editing_text.as_ref().map(|e| e.id);
-        let hit = pointer_pos.and_then(|pos| {
-            hit_page_at(&layout, origin, doc, zoom, view.rotation, pos)
+        let pointer_in_viewport = pointer_pos.map_or(false, |pos| {
+            ui.clip_rect().contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
         });
+        let hit = if pointer_in_viewport {
+            pointer_pos.and_then(|pos| {
+                hit_page_at(&layout, origin, doc, zoom, view.rotation, pos)
+            })
+        } else {
+            None
+        };
 
         if primary_released && editor.draft.is_some() {
             editor.finish_ink();
